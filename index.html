@@ -78,6 +78,14 @@
   #formMsg { margin-top: .7rem; font-size: .95rem; color: #9b2c1f; min-height: 1.2rem; }
   #thanks { display: none; margin-top: .8rem; font-weight: 700; }
 
+  .toggle { display: flex; align-items: center; gap: .7rem; margin-top: .9rem; cursor: pointer; font-size: .95rem; }
+  .toggle input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  .toggle .sw { flex: none; width: 2.6rem; height: 1.5rem; border-radius: 999px; background: var(--rule); position: relative; transition: background .15s; }
+  .toggle .sw::after { content: ""; position: absolute; top: .15rem; left: .15rem; width: 1.2rem; height: 1.2rem; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: transform .15s; }
+  .toggle input:checked + .sw { background: var(--ink); }
+  .toggle input:checked + .sw::after { transform: translateX(1.1rem); }
+  .toggle input:focus-visible + .sw { outline: 2px solid var(--ink); outline-offset: 2px; }
+  .toggle small { display: block; color: var(--soft); font-size: .82rem; }
   .sign {
     font-family: "Iowan Old Style", Palatino, Georgia, serif; font-style: italic; font-size: 1.15rem;
     margin-top: 2rem;
@@ -108,18 +116,25 @@
         <span class="n">1</span>
         <div>
           <strong>Call or text me</strong>
-          <p>The number is printed right on the sticker. A quick text with where it is works great.</p>
+          <p>The number is printed right on the sticker. If you can, text me a photo of the item and where it is.</p>
         </div>
       </li>
       <li>
         <span class="n">2</span>
         <div>
-          <strong>Or just tell me where it is</strong>
-          <p>Leave it where it is, or somewhere safe nearby, and tell me the spot. I'll come get it.</p>
-          <a class="btn" id="btnMessage" href="#">Tell me where it is</a>
+          <strong>Or message me right here</strong>
+          <p>No need to text. Tap the button below to send me a quick message from this page. Just tell me where it is, and I'll come get it.</p>
+          <label class="toggle" id="locToggle" hidden>
+            <input type="checkbox" id="shareLoc">
+            <span class="sw" aria-hidden="true"></span>
+            <span>Include my current location<small>Optional. Your phone will ask first.</small></span>
+          </label>
+          <a class="btn" id="btnMessage" href="#">Message me online</a>
+          <p id="locMsg" class="soft" style="margin:.6rem 0 0;font-size:.9rem"></p>
 
           <form id="form" method="POST">
             <input type="hidden" name="tag" id="f_tag">
+            <input type="hidden" name="location" id="f_loc">
             <input type="hidden" name="_subject" id="f_subject">
             <input type="text" name="_gotcha" class="hp" tabindex="-1" autocomplete="off">
             <label for="f_name">Your name</label>
@@ -150,10 +165,14 @@
   // Option A: Formspree form ID (after formspree.io/f/). Leave "" to use the Google Form.
   const FORMSPREE_ID = "";
 
-  // Option B: Google Form pre-filled link; RJC-0000 is replaced with the scanned tag.
-  const GOOGLE_FORM_URL = "https://docs.google.com/forms/d/e/1FAIpQLSdZu7FSt6zULnnO8bemSIPHPH9RapVDiz1Dm7acQIrqNmHTAA/viewform?usp=pp_url&entry.1104071867=RJC-0000";
+  // Option B: Google Form pre-filled link. RJC-0000 is replaced with the scanned tag,
+  // and LOCATION (if your form has a Location question) with a map link when the finder opts in.
+  const GOOGLE_FORM_URL = "https://docs.google.com/forms/d/e/1FAIpQLSdZu7FSt6zULnnO8bemSIPHPH9RapVDiz1Dm7acQIrqNmHTAA/viewform?usp=pp_url&entry.1104071867=RJC-0000&entry.2907493=LOCATION";
 
   const HOMEBOX = "https://homebox.seattle.rcrisler.com";
+
+  // Scan log: your Google Apps Script web app URL (ends in /exec). Leave "" to turn logging off.
+  const LOG_URL = "";
   // ==============================================
 
   const $ = (id) => document.getElementById(id);
@@ -176,15 +195,36 @@
   $("qr").innerHTML = pattern.replace(/ /g, "").split("").map((c) => `<i class="${c === "1" ? "" : "o"}"></i>`).join("");
 
   const btn = $("btnMessage"), form = $("form");
+  const canLocate = "geolocation" in navigator;
+  if (canLocate) $("locToggle").hidden = false;
+
+  // Ask for the location only if the finder switched it on. Resolves to a map link or "".
+  function getLocation() {
+    if (!canLocate || !$("shareLoc").checked) return Promise.resolve("");
+    $("locMsg").textContent = "Getting your location...";
+    return new Promise((resolve) => {
+      navigator.geolocation.getCurrentPosition((pos) => {
+        const { latitude: lat, longitude: lon, accuracy: acc } = pos.coords;
+        logEvent({ ev: "location", lat, lon, acc });
+        $("locMsg").textContent = "Location added.";
+        resolve(`https://maps.google.com/?q=${lat.toFixed(6)},${lon.toFixed(6)}`);
+      }, () => {
+        $("locMsg").textContent = "Couldn't get your location, so it's not included. That's fine.";
+        resolve("");
+      }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 });
+    });
+  }
+
   if (FORMSPREE_ID) {
     form.action = "https://formspree.io/f/" + FORMSPREE_ID;
     $("f_tag").value = tagId || "(no tag)";
     $("f_subject").value = tagId ? `Found item: ${tagId}` : "Found item";
-    btn.addEventListener("click", (e) => { e.preventDefault(); btn.style.display = "none"; form.classList.add("open"); $("f_name").focus(); });
+    btn.addEventListener("click", (e) => { e.preventDefault(); btn.style.display = "none"; form.classList.add("open"); $("f_msg").focus(); });
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const send = $("btnSend"), msg = $("formMsg");
       send.disabled = true; msg.textContent = "";
+      $("f_loc").value = await getLocation();
       try {
         const r = await fetch(form.action, { method: "POST", body: new FormData(form), headers: { Accept: "application/json" } });
         if (!r.ok) throw new Error();
@@ -195,11 +235,33 @@
       }
     });
   } else if (GOOGLE_FORM_URL) {
-    btn.href = GOOGLE_FORM_URL.replace("RJC-0000", encodeURIComponent(tagId || "unknown"));
-    btn.target = "_blank"; btn.rel = "noopener";
+    const formUrl = (loc) => GOOGLE_FORM_URL
+      .replace("RJC-0000", encodeURIComponent(tagId || "unknown"))
+      .replace("LOCATION", encodeURIComponent(loc));
+    btn.href = formUrl("");
+    btn.addEventListener("click", async (e) => {
+      if (!$("shareLoc").checked) return;          // plain link, opens the form right away
+      e.preventDefault();
+      btn.style.pointerEvents = "none";
+      const loc = await getLocation();
+      location.href = formUrl(loc);
+    });
   } else {
     btn.style.display = "none";
   }
+
+  // ---- scan log ----
+  function logEvent(extra) {
+    if (!LOG_URL) return;
+    const q = new URLSearchParams(Object.assign({
+      tag: tagId, ua: navigator.userAgent, lang: navigator.language || "",
+      tz: (Intl.DateTimeFormat().resolvedOptions().timeZone || ""), ev: "scan",
+    }, extra || {}));
+    try { fetch(LOG_URL + "?" + q.toString(), { mode: "no-cors", keepalive: true }); }
+    catch (e) { new Image().src = LOG_URL + "?" + q.toString(); }
+  }
+  let logged = false;
+  const logScanOnce = () => { if (!logged) { logged = true; logEvent(); } };
 
   // If HomeBox is reachable (home Wi-Fi / VPN), go straight to the item.
   if (assetStr) {
@@ -207,9 +269,11 @@
     $("ownerLink").href = target; $("owner").hidden = false;
     const probe = new Image(); let done = false;
     probe.onload = () => { if (done) return; done = true; $("content").style.display = "none"; $("redirecting").style.display = "block"; location.replace(target); };
-    probe.onerror = () => { done = true; };
-    setTimeout(() => { done = true; probe.src = ""; }, 2500);
+    probe.onerror = () => { done = true; logScanOnce(); };
+    setTimeout(() => { if (!done) { done = true; probe.src = ""; logScanOnce(); } }, 2500);
     probe.src = `${HOMEBOX}/pwa-192x192.png?probe=${Date.now()}`;
+  } else {
+    logScanOnce();
   }
 </script>
 </body>
