@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
 <meta name="theme-color" content="#f3efe6">
-<title>You found something of mine</title>
+<title>You may have found something of mine</title>
 <style>
   :root {
     --paper: #f3efe6;
@@ -108,8 +108,8 @@
       </div>
     </div>
 
-    <h1>Hi, you found something of mine.</h1>
-    <p>Thanks for taking a second to scan the tag. You don't need to return it or mail it anywhere. Just let me know where it is and I'll come pick it up.</p>
+    <h1>Looks like you may have found something of mine.</h1>
+    <p>Thank you for taking a moment to scan this, it really means a lot. Just let me know where it is and I'll come pick it up.</p>
 
     <ol>
       <li>
@@ -124,13 +124,8 @@
         <div>
           <strong>Or message me right here</strong>
           <p>No need to text. Tap the button below to send me a quick message from this page. Just tell me where it is, and I'll come get it.</p>
-          <label class="toggle" id="locToggle" hidden>
-            <input type="checkbox" id="shareLoc">
-            <span class="sw" aria-hidden="true"></span>
-            <span>Include my current location<small>Optional. Your phone will ask first.</small></span>
-          </label>
           <a class="btn" id="btnMessage" href="#">Message me online</a>
-          <p id="locMsg" class="soft" style="margin:.6rem 0 0;font-size:.9rem"></p>
+          <p id="locMsg" class="soft" style="margin:.6rem 0 0;font-size:.9rem">Your phone may ask to share your location so I can find it. That's optional, it's fine to say no.</p>
 
           <form id="form" method="POST">
             <input type="hidden" name="tag" id="f_tag">
@@ -188,7 +183,7 @@
   $("tagName").textContent = OWNER_NAME;
   $("tagId").textContent = tagId || "Asset tag";
   $("sign").textContent = SIGN_OFF;
-  if (tagId) document.title = `${tagId} · You found something of mine`;
+  if (tagId) document.title = `${tagId} · You may have found something of mine`;
 
   // Little decorative QR on the drawn tag (not scannable, just a nod to the sticker)
   const pattern = "11101 10011 01110 10101 11011";
@@ -196,11 +191,10 @@
 
   const btn = $("btnMessage"), form = $("form");
   const canLocate = "geolocation" in navigator;
-  if (canLocate) $("locToggle").hidden = false;
 
-  // Ask for the location only if the finder switched it on. Resolves to a map link or "".
+  // Ask the phone for its location (the phone shows its own allow/deny prompt). Resolves to a map link or "".
   function getLocation() {
-    if (!canLocate || !$("shareLoc").checked) return Promise.resolve("");
+    if (!canLocate) return Promise.resolve("");
     $("locMsg").textContent = "Getting your location...";
     return new Promise((resolve) => {
       navigator.geolocation.getCurrentPosition((pos) => {
@@ -209,7 +203,7 @@
         $("locMsg").textContent = "Location added.";
         resolve(`https://maps.google.com/?q=${lat.toFixed(6)},${lon.toFixed(6)}`);
       }, () => {
-        $("locMsg").textContent = "Couldn't get your location, so it's not included. That's fine.";
+        $("locMsg").textContent = "No location, no problem. Opening the form...";
         resolve("");
       }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 });
     });
@@ -240,7 +234,7 @@
       .replace("LOCATION", encodeURIComponent(loc));
     btn.href = formUrl("");
     btn.addEventListener("click", async (e) => {
-      if (!$("shareLoc").checked) return;          // plain link, opens the form right away
+      if (!canLocate) return;                       // plain link, opens the form right away
       e.preventDefault();
       btn.style.pointerEvents = "none";
       const loc = await getLocation();
@@ -251,17 +245,39 @@
   }
 
   // ---- scan log ----
-  function logEvent(extra) {
+  // Public IP + rough network location (city/ISP). Cell carriers often show a nearby city, not the exact one.
+  let netInfo = null;
+  async function getNetInfo() {
+    if (netInfo) return netInfo;
+    const timeout = (ms) => new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), ms));
+    try {
+      const r = await Promise.race([fetch("https://ipapi.co/json/"), timeout(3000)]);
+      const j = await r.json();
+      if (j && j.ip) return (netInfo = { ip: j.ip, city: j.city || "", region: j.region || "", country: j.country_name || "", isp: j.org || "" });
+    } catch (e) {}
+    try {
+      const r = await Promise.race([fetch("https://api.ipify.org?format=json"), timeout(3000)]);
+      const j = await r.json();
+      if (j && j.ip) return (netInfo = { ip: j.ip });
+    } catch (e) {}
+    return (netInfo = {});
+  }
+  async function logEvent(extra) {
     if (!LOG_URL) return;
+    const net = await getNetInfo();
     const q = new URLSearchParams(Object.assign({
       tag: tagId, ua: navigator.userAgent, lang: navigator.language || "",
       tz: (Intl.DateTimeFormat().resolvedOptions().timeZone || ""), ev: "scan",
-    }, extra || {}));
+      screen: `${screen.width}x${screen.height}`, ref: document.referrer || "",
+    }, net, extra || {}));
     try { fetch(LOG_URL + "?" + q.toString(), { mode: "no-cors", keepalive: true }); }
     catch (e) { new Image().src = LOG_URL + "?" + q.toString(); }
   }
   let logged = false;
-  const logScanOnce = () => { if (!logged) { logged = true; logEvent(); } };
+  // Only real people scanning a real tag get logged: no tag = no log, and skip bots/automation.
+  const looksLikeBot = navigator.webdriver ||
+    /bot|crawl|spider|slurp|scrap|preview|headless|lighthouse|facebookexternalhit|bytespider|gptbot|claudebot/i.test(navigator.userAgent);
+  const logScanOnce = () => { if (!logged && tagId && !looksLikeBot) { logged = true; logEvent(); } };
 
   // If HomeBox is reachable (home Wi-Fi / VPN), go straight to the item.
   if (assetStr) {
